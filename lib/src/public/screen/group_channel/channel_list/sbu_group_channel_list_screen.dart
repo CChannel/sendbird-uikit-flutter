@@ -15,14 +15,22 @@ import 'package:sendbird_uikit/src/internal/component/module/sbu_group_channel_l
 import 'package:sendbird_uikit/src/internal/component/module/sbu_header_component.dart';
 import 'package:sendbird_uikit/src/internal/provider/sbu_group_channel_collection_provider.dart';
 import 'package:sendbird_uikit/src/internal/resource/sbu_text_styles.dart';
+import 'package:sendbird_uikit/src/internal/utils/sbu_pinned_channels.dart';
 import 'package:sendbird_uikit/src/internal/utils/sbu_reaction_manager.dart';
 
 /// SBUGroupChannelListScreen
 class SBUGroupChannelListScreen extends SBUStatefulComponent {
   static const double defaultScrollExtentToTriggerPreloading = 2000; // Check
   static const double defaultCacheExtent = 2000; // Check
+  static const List<String> defaultPinnedCustomTypes = ['info', 'trouble'];
 
   final GroupChannelListQuery? query;
+
+  /// Custom types of channels pinned to the top of the list, in display order.
+  /// Pinned channels are loaded by their own query, so they are shown even if
+  /// they are not in the loaded pages of [query]. Pass an empty list to
+  /// disable pinning.
+  final List<String> pinnedCustomTypes;
   final void Function(int channelCollectionNo)? onGroupChannelCollectionReady;
   final void Function(ScrollController)? onScrollControllerReady;
   final void Function()? onCreateButtonClicked;
@@ -68,6 +76,7 @@ class SBUGroupChannelListScreen extends SBUStatefulComponent {
 
   const SBUGroupChannelListScreen({
     this.query,
+    this.pinnedCustomTypes = defaultPinnedCustomTypes,
     this.onGroupChannelCollectionReady,
     this.onScrollControllerReady,
     this.onCreateButtonClicked,
@@ -92,6 +101,7 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
   final scrollController = ScrollController();
 
   late int collectionNo;
+  int? pinnedCollectionNo;
   bool isLoading = true;
   bool isError = false;
 
@@ -113,7 +123,24 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
       widget.onGroupChannelCollectionReady!(collectionNo);
     }
 
+    if (widget.pinnedCustomTypes.isNotEmpty) {
+      pinnedCollectionNo = collectionProvider.add(
+        query: GroupChannelListQuery()
+          ..customTypesFilter = widget.pinnedCustomTypes,
+      );
+      _loadPinned();
+    }
+
     _loadMore();
+  }
+
+  // Best effort: the main list must render even if pinned channels fail to load.
+  Future<void> _loadPinned() async {
+    try {
+      final collection = SBUGroupChannelCollectionProvider()
+          .getCollection(pinnedCollectionNo!);
+      await collection?.loadMore();
+    } catch (_) {}
   }
 
   Future<void> _loadMore() async {
@@ -173,6 +200,9 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
   @override
   void dispose() {
     SBUGroupChannelCollectionProvider().remove(collectionNo);
+    if (pinnedCollectionNo != null) {
+      SBUGroupChannelCollectionProvider().remove(pinnedCollectionNo!);
+    }
     scrollController.dispose();
     super.dispose();
   }
@@ -191,6 +221,20 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
     final collection = context
         .watch<SBUGroupChannelCollectionProvider>()
         .getCollection(collectionNo);
+    final pinnedCollection = pinnedCollectionNo == null
+        ? null
+        : context
+            .watch<SBUGroupChannelCollectionProvider>()
+            .getCollection(pinnedCollectionNo!);
+    final channels = collection == null
+        ? const <GroupChannel>[]
+        : mergePinnedChannels<GroupChannel>(
+            pinned: pinnedCollection?.channelList ?? const [],
+            main: collection.channelList,
+            pinnedCustomTypes: widget.pinnedCustomTypes,
+            customTypeOf: (channel) => channel.customType,
+            urlOf: (channel) => channel.channelUrl,
+          );
 
     if (isError) {
       if (widget.customErrorScreen != null) {
@@ -257,7 +301,7 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
               controller: scrollController,
               child: ListView.builder(
                 controller: scrollController,
-                itemCount: collection.channelList.length,
+                itemCount: channels.length,
                 cacheExtent: widget.cacheExtent,
                 itemBuilder: (context, index) {
                   return widget.customListItem != null
@@ -267,16 +311,15 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
                           strings,
                           collection,
                           index,
-                          collection.channelList[index],
+                          channels[index],
                         )
                       : SBUGroupChannelListItemComponent(
                           width: double.maxFinite,
                           height: 76,
-                          channel: collection.channelList[index],
+                          channel: channels[index],
                           onListItemClicked: widget.onListItemClicked,
-                          key: Key(widget.getChannelCacheKey(
-                                  collection.channelList[index]) ??
-                              ''),
+                          key: Key(
+                              widget.getChannelCacheKey(channels[index]) ?? ''),
                         );
                 },
               ),
@@ -286,7 +329,7 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
 
     final body = collection == null
         ? widget.getDefaultContainer(isLightTheme)
-        : isLoading && collection.channelList.isEmpty
+        : isLoading && channels.isEmpty
             ? (widget.customLoadingBody != null
                 ? widget.customLoadingBody!(
                     context,
@@ -309,7 +352,7 @@ class SBUGroupChannelListScreenState extends State<SBUGroupChannelListScreen>
                       ),
                     ),
                   ))
-            : (collection.channelList.isEmpty
+            : (channels.isEmpty
                 ? (widget.customEmptyBody != null
                     ? SizedBox(
                         width: double.maxFinite,
